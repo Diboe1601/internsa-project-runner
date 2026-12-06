@@ -56,6 +56,18 @@ export type Report = {
   status: 'open' | 'resolved';
 };
 
+export type Notification = {
+  id: string;
+  recipientId: string;
+  eventType: string;
+  title: string;
+  body: string;
+  href: string;
+  relatedId: string | null;
+  createdAt: string;
+  readAt: string | null;
+};
+
 export type Profile = {
   id?: string;
   name: string;
@@ -206,6 +218,93 @@ export async function updateProfile(profile: Profile) {
 
   if (error) throw error;
   return camelize(data as Record<string, unknown>) as unknown as Profile;
+}
+
+export async function hasAdminRole(userId: string): Promise<boolean> {
+  const { data, error } = await supabase
+    .from('user_roles')
+    .select('role')
+    .eq('user_id', userId)
+    .eq('role', 'admin')
+    .maybeSingle();
+
+  if (error) return false;
+  return data?.role === 'admin';
+}
+
+export async function fetchNotifications(userId: string): Promise<Notification[]> {
+  const { data, error } = await supabase
+    .from('notifications')
+    .select('*')
+    .eq('recipient_id', userId)
+    .order('created_at', { ascending: false })
+    .limit(20);
+
+  if (error) throw error;
+  return ((data || []) as Record<string, unknown>[]).map((row) => camelize(row) as unknown as Notification);
+}
+
+export async function markNotificationRead(userId: string, notificationId: string) {
+  const { error } = await supabase
+    .from('notifications')
+    .update({ read_at: new Date().toISOString() })
+    .eq('id', notificationId)
+    .eq('recipient_id', userId)
+    .is('read_at', null);
+
+  if (error) throw error;
+}
+
+export async function saveOpportunityRecord(item: Opportunity): Promise<Opportunity> {
+  const payload = snakeify(item as unknown as Record<string, unknown>);
+  if (!item.id) delete payload['id'];
+
+  const { data, error } = await supabase
+    .from('opportunities')
+    .upsert(payload)
+    .select('*')
+    .single();
+
+  if (error) throw error;
+  return camelize(data as Record<string, unknown>) as unknown as Opportunity;
+}
+
+export async function updateOpportunityStatus(id: string, status: OpportunityStatus): Promise<Opportunity> {
+  const { data, error } = await supabase
+    .from('opportunities')
+    .update({ status })
+    .eq('id', id)
+    .select('*')
+    .single();
+
+  if (error) throw error;
+  return camelize(data as Record<string, unknown>) as unknown as Opportunity;
+}
+
+export async function saveGuideRecord(guide: Guide): Promise<Guide> {
+  const payload = snakeify(guide as unknown as Record<string, unknown>);
+  if (!guide.id) delete payload['id'];
+
+  const { data, error } = await supabase
+    .from('guides')
+    .upsert(payload)
+    .select('*')
+    .single();
+
+  if (error) throw error;
+  return camelize(data as Record<string, unknown>) as unknown as Guide;
+}
+
+export async function updateGuideStatus(id: string, status: GuideStatus): Promise<Guide> {
+  const { data, error } = await supabase
+    .from('guides')
+    .update({ status })
+    .eq('id', id)
+    .select('*')
+    .single();
+
+  if (error) throw error;
+  return camelize(data as Record<string, unknown>) as unknown as Guide;
 }
 
 export async function trackActivity(activity: Omit<Activity, 'id' | 'createdAt'>) {

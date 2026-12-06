@@ -2,11 +2,7 @@ import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, useLocation } from '@/internsa/lib/wouter-shim';
 import { ArrowRight, Eye, EyeOff, GraduationCap, ShieldCheck, UserRound, type LucideIcon } from 'lucide-react';
 import { supabase } from '@/internsa/lib/supabase';
-import { updateProfile, provinces, types } from '@/internsa/lib/repository';
-
-// Admin account signs in directly without registration.
-const ADMIN_EMAIL = 'sellompho160011@gmail.com';
-const ADMIN_PASSWORD = 'OLLEs1601@!';
+import { hasAdminRole, updateProfile, provinces, types } from '@/internsa/lib/repository';
 
 function useAuthPageMeta(title: string, description: string) {
   useEffect(() => {
@@ -242,25 +238,16 @@ export function StudentLoginPage() {
     const email = values.get('email') as string;
     const password = values.get('password') as string;
 
-    // Admin account signs in directly without registration.
-    if (email.trim().toLowerCase() === ADMIN_EMAIL && password === ADMIN_PASSWORD) {
-      try {
-        localStorage.setItem('internsa.admin', '1');
-      } catch { /* storage unavailable */ }
-      setLocation('/admin');
-      setLoading(false);
-      return;
-    }
-
     try {
-      const { error: authError } = await supabase.auth.signInWithPassword({
+      const { data, error: authError } = await supabase.auth.signInWithPassword({
         email,
         password
       });
 
       if (authError) throw authError;
 
-      setLocation('/dashboard');
+      const admin = data.user ? await hasAdminRole(data.user.id) : false;
+      setLocation(admin ? '/admin' : '/dashboard');
     } catch (err: any) {
       setError(true);
       setMessage(err.message || 'Invalid email or password.');

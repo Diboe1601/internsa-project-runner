@@ -9,9 +9,11 @@ import {
 import {
   type Activity, type AdminProfile, defaultAdminProfile, type Guide, type GuideStatus, type Opportunity, type Profile, type Report, type Store, emptyGuide, emptyOpportunity,
   readStore, writeStore, makeId, provinces, types, daysUntil, isLive, fetchOpportunities, fetchGuides, initialStore, updateProfile,
+  hasAdminRole, saveOpportunityRecord, updateOpportunityStatus, saveGuideRecord, updateGuideStatus,
 } from '@/internsa/lib/repository';
 import { profileCompletion } from '@/internsa/lib/profile-completion';
 import { useStudentProfile } from '@/internsa/lib/use-student-profile';
+import { useNotifications } from '@/internsa/lib/use-notifications';
 import { useQueryClient } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
 import NotFound from '@/internsa/pages/not-found';
@@ -44,20 +46,47 @@ function AppShell() {
   const [location,setLocation] = useLocation();
   const [toast,setToast] = useState('');
   const [user, setUser] = useState<any>(null);
+  const [isAdmin,setIsAdmin] = useState(false);
+  const [roleChecked,setRoleChecked] = useState(false);
 
   useEffect(() => {
-    // Check current session
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      setUser(session?.user ?? null);
+    let active = true;
+    void supabase.auth.getSession().then(({ data: { session } }) => {
+      if (active) setUser(session?.user ?? null);
     });
-
-    // Listen for auth changes
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
       setUser(session?.user ?? null);
     });
 
-    return () => subscription.unsubscribe();
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    if (!user?.id) {
+      setIsAdmin(false);
+      setRoleChecked(true);
+      return () => { active = false; };
+    }
+
+    setRoleChecked(false);
+    void hasAdminRole(user.id).then((admin) => {
+      if (active) {
+        setIsAdmin(admin);
+        setRoleChecked(true);
+      }
+    }).catch(() => {
+      if (active) {
+        setIsAdmin(false);
+        setRoleChecked(true);
+      }
+    });
+
+    return () => { active = false; };
+  }, [user?.id]);
 
   useEffect(() => {
     async function loadData() {
@@ -71,8 +100,23 @@ function AppShell() {
         guides: guides.length > 0 ? guides : current.guides
       }));
     }
-    loadData();
-  }, []);
+    let active = true;
+    const refresh = async () => {
+      if (!active) return;
+      await loadData();
+    };
+    void refresh();
+    const channel = supabase.channel('internsa-published-content')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'opportunities' }, () => { void refresh(); })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'guides' }, () => { void refresh(); })
+      .subscribe();
+    const interval = window.setInterval(() => { void refresh(); }, 15000);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      void supabase.removeChannel(channel);
+    };
+  }, [user?.id]);
 
   useEffect(()=>writeStore(store),[store]);
   useEffect(()=>{
@@ -91,12 +135,22 @@ function AppShell() {
   };
   const ctx={store,setStore,announce,track,toggleSave,authed:!!user,userId:user?.id};
   const isAuthRoute=location==='/login'||location==='/signup'||location==='/admin/login';
-  const isAdmin=location.startsWith('/admin')&&location!=='/admin/login';
+  const isAdminRoute=location.startsWith('/admin')&&location!=='/admin/login';
   const handleLogout = async () => {
     await supabase.auth.signOut();
+    try { localStorage.removeItem('internsa.admin'); } catch { /* storage unavailable */ }
     setLocation('/login');
     announce('Logged out successfully.');
   };
+  useEffect(() => {
+    if (isAdminRoute && roleChecked && !isAdmin) setLocation('/login');
+  }, [isAdminRoute, roleChecked, isAdmin, setLocation]);
+
+  if (isAdminRoute && !roleChecked) {
+    return <div className="app-shell"><main className="content"><p role="status">Checking your account…</p></main></div>;
+  }
+  if (isAdminRoute && !isAdmin) return null;
+
   return <div className="app-shell">
     {isAuthRoute?<>
       <header className="topbar auth-topbar">
@@ -109,7 +163,7 @@ function AppShell() {
         <Route><NotFound/></Route>
       </Switch>
     </>:<>
-     {(isAdmin||!!user||!publicPaths.includes(location))&&<MobileProfileShortcut href={isAdmin?'/admin/profile':'/profile'} isAdmin={isAdmin} store={store}/>}
+     {(isAdmin||!!user||!publicPaths.includes(location))&&<MobileProfileShortcut href={isAdmin?'/admin/profile':'/profile'} isAdmin={isAdmin} userId={user?.id} store={store}/>}
      <div className={`dashboard-shell ${isAdmin?'admin-dashboard-shell':'student-dashboard-shell'}`}>
         {isAdmin?<AdminSidebar path={location} onLogout={handleLogout}/>:<StudentSidebar path={location} authed={!!user} onLogout={handleLogout}/>}
         <div className="dashboard-main">
@@ -171,9 +225,10 @@ function AdminSidebar({path, onLogout}:{path:string; onLogout: () => void}) {
   </div>
  </aside>
 }
-type MobileNotification = {title:string;description:string;href:string;count:number};
-function MobileProfileShortcut({href,isAdmin,store}:{href:string;isAdmin:boolean;store:Store}) {
+type MobileNotification = {title:string;description:string;href:string;count:number;databaseId?:string;isRead?:boolean};
+function MobileProfileShortcut({href,isAdmin,userId,store}:{href:string;isAdmin:boolean;userId?:string;store:Store}) {
  const [notificationsOpen,setNotificationsOpen]=useState(false);
+ const {data:accountNotifications=[],isError:notificationsUnavailable,markRead}=useNotifications(userId);
  const notifications:MobileNotification[]=[];
  if(isAdmin){
   const settings=store.adminProfile??defaultAdminProfile;
@@ -185,19 +240,29 @@ function MobileProfileShortcut({href,isAdmin,store}:{href:string;isAdmin:boolean
   const savedClosing=store.opportunities.filter(item=>store.savedIds.includes(item.id)&&isLive(item)&&daysUntil(item.closingDate)<=7).length;
   if(savedClosing>0)notifications.push({title:'Saved listings closing soon',description:`${savedClosing} saved listing${savedClosing===1?'':'s'} close within 7 days.`,href:'/saved',count:savedClosing});
  }
- const notificationCount=notifications.reduce((total,notification)=>total+notification.count,0);
+ const localNotificationCount=notifications.reduce((total,notification)=>total+notification.count,0);
+ const savedNotifications=accountNotifications.map(notification=>({
+  title:notification.title,
+  description:notification.body,
+  href:notification.href,
+  count:1,
+  databaseId:notification.id,
+  isRead:Boolean(notification.readAt),
+ }));
+ notifications.push(...savedNotifications);
+ const notificationCount=localNotificationCount+accountNotifications.filter(notification=>!notification.readAt).length;
  return <>
   <div className="mobile-profile-bar">
-   <Button type="button" variant="outline" size="icon" className="mobile-notifications-button" onClick={()=>setNotificationsOpen(true)} aria-label="Notifications" aria-haspopup="dialog" aria-expanded={notificationsOpen} title="Notifications" data-testid="button-mobile-notifications">
+   <Button type="button" variant="outline" size="icon" className="mobile-notifications-button" onClick={()=>setNotificationsOpen(true)} aria-label={notificationCount>0?`Notifications, ${notificationCount} unread`:'Notifications'} aria-haspopup="dialog" aria-expanded={notificationsOpen} title="Notifications" data-testid="button-mobile-notifications">
     <Bell size={17}/>{notificationCount>0&&<span className="mobile-notification-badge" aria-hidden="true">{notificationCount>99?'99+':notificationCount}</span>}
    </Button>
    <Link href={href} className="mobile-profile-link" data-testid="mobile-profile-shortcut"><UserRound size={16}/><span>Profile</span></Link>
   </div>
   {notificationsOpen&&<Dialog title="Notifications" close={()=>setNotificationsOpen(false)}>
    <div className="mobile-notification-list" data-testid="mobile-notifications-list">
-    {notifications.length?notifications.map(notification=><Link key={notification.href} href={notification.href} className="mobile-notification-link" onClick={()=>setNotificationsOpen(false)} data-testid={`mobile-notification-${notification.href.replaceAll('/','-').replace(/^-/, '')}`}>
+    {notifications.length?notifications.map((notification,index)=><Link key={notification.databaseId??`${notification.href}-${index}`} href={notification.href} className="mobile-notification-link" onClick={()=>{if(notification.databaseId&&!notification.isRead)void markRead(notification.databaseId).catch(()=>{});setNotificationsOpen(false)}} data-testid={`mobile-notification-${notification.href.replaceAll('/','-').replace(/^-/, '')}`}>
       <span className="mobile-notification-count" aria-hidden="true">{notification.count}</span><span><strong>{notification.title}</strong><small>{notification.description}</small></span><ArrowRight size={15}/>
-     </Link>):<p className="mobile-notification-empty" data-testid="mobile-notifications-empty">You're all caught up.</p>}
+      </Link>):<p className="mobile-notification-empty" data-testid="mobile-notifications-empty">{notificationsUnavailable?'Notifications are temporarily unavailable.':'You’re all caught up.'}</p>}
    </div>
   </Dialog>}
  </>
@@ -506,8 +571,8 @@ function AdminOverview(ctx:Context) {
 function AdminOpportunities({store,setStore,announce}:Context) {
  const [query,setQuery]=useState(''),[editing,setEditing]=useState<Opportunity|null>(null),[create,setCreate]=useState(false);
  const rows=store.opportunities.filter(o=>`${o.title} ${o.organisation} ${o.type} ${o.province}`.toLowerCase().includes(query.toLowerCase()));
- const save=(item:Opportunity)=>{const exists=store.opportunities.some(o=>o.id===item.id);const complete={...item,id:item.id||makeId(),createdAt:item.createdAt||new Date().toISOString()};setStore(s=>({...s,opportunities:exists?s.opportunities.map(o=>o.id===complete.id?complete:o):[complete,...s.opportunities]}));setCreate(false);setEditing(null);announce(exists?'Listing updated locally.':'Listing created locally.');};
- const setStatus=(item:Opportunity,status:Opportunity['status'])=>{setStore(s=>({...s,opportunities:s.opportunities.map(o=>o.id===item.id?{...o,status}:o)}));announce(`Listing ${status}.`);};
+ const save=async(item:Opportunity)=>{const exists=store.opportunities.some(o=>o.id===item.id);const complete={...item,createdAt:item.createdAt||new Date().toISOString()};try{const saved=await saveOpportunityRecord(complete);setStore(s=>({...s,opportunities:exists?s.opportunities.map(o=>o.id===saved.id?saved:o):[saved,...s.opportunities]}));setCreate(false);setEditing(null);announce(exists?'Listing updated.':'Listing published to the shared listings.');}catch{announce('Listing could not be saved. Check database setup and administrator access.');}};
+ const setStatus=async(item:Opportunity,status:Opportunity['status'])=>{try{const saved=await updateOpportunityStatus(item.id,status);setStore(s=>({...s,opportunities:s.opportunities.map(o=>o.id===saved.id?saved:o)}));announce(`Listing ${status}.`);}catch{announce('Listing status could not be updated. Check database setup and administrator access.');}};
  return <main className="content"><Heading eyebrow="Admin · Listings" title="Opportunity listings" sub="Create and manage verified records. Changes immediately affect student discovery and analytics." action={<button className="button primary" onClick={()=>setCreate(true)} data-testid="button-create-opportunity"><Plus size={15}/>New listing</button>}/>
   <div className="admin-content"><div><label style={{display:'flex',gap:8,alignItems:'center'}}><Search size={16}/><input className="field" value={query} onChange={e=>setQuery(e.target.value)} placeholder="Search listings" aria-label="Search admin listings" data-testid="input-admin-search"/></label>
   <div className="table-wrap section-block"><table><thead><tr><th>Opportunity</th><th>Location</th><th>Closing</th><th>Status</th><th>Actions</th></tr></thead><tbody>{rows.map(item=><tr key={item.id} data-testid={`row-admin-opportunity-${item.id}`}><td><strong>{item.title}</strong><br/><span style={{color:'#888',fontSize:9}}>{item.organisation}</span></td><td>{item.city||item.province}</td><td>{item.closingDate}</td><td><span className={`status-badge ${item.status}`}>{item.status}</span></td><td><div className="table-actions"><button className="button small" onClick={()=>setEditing(item)} aria-label={`Edit ${item.title}`} data-testid={`button-edit-${item.id}`}><Pencil size={12}/>Edit</button>{item.status!=='published'&&<button className="button small" onClick={()=>setStatus(item,'published')} data-testid={`button-publish-${item.id}`}>Publish</button>}{item.status==='published'&&<button className="button small" onClick={()=>setStatus(item,'closed')} data-testid={`button-close-${item.id}`}>Close</button>}{item.status!=='archived'&&<button className="button small" onClick={()=>setStatus(item,'archived')} aria-label={`Archive ${item.title}`} data-testid={`button-archive-${item.id}`}><Archive size={12}/></button>}</div></td></tr>)}</tbody></table>{rows.length===0&&<div style={{padding:24,textAlign:'center',fontSize:12,color:'#777'}}>No matching listing. Clear the search or create a new listing.</div>}</div></div></div>
@@ -517,15 +582,21 @@ function AdminOpportunities({store,setStore,announce}:Context) {
 function AdminGuides({store,setStore,announce}:Context) {
  const [query,setQuery]=useState(''),[editing,setEditing]=useState<Guide|null>(null),[create,setCreate]=useState(false);
  const rows=store.guides.filter(guide=>`${guide.title} ${guide.category} ${guide.copy}`.toLowerCase().includes(query.toLowerCase()));
- const save=(guide:Guide)=>{
+ const save=async(guide:Guide)=>{
   const exists=store.guides.some(item=>item.id===guide.id);
-  const complete={...guide,id:guide.id||makeId(),createdAt:guide.createdAt||new Date().toISOString()};
-  setStore(current=>({...current,guides:current.guides.some(item=>item.id===complete.id)?current.guides.map(item=>item.id===complete.id?complete:item):[complete,...current.guides]}));
-  setCreate(false);setEditing(null);announce(exists?'Guide updated locally.':'Guide created locally.');
+  const complete={...guide,createdAt:guide.createdAt||new Date().toISOString()};
+  try{
+   const saved=await saveGuideRecord(complete);
+   setStore(current=>({...current,guides:current.guides.some(item=>item.id===saved.id)?current.guides.map(item=>item.id===saved.id?saved:item):[saved,...current.guides]}));
+   setCreate(false);setEditing(null);announce(exists?'Guide updated.':'Guide published to the shared guides.');
+  }catch{announce('Guide could not be saved. Check database setup and administrator access.');}
  };
- const setStatus=(guide:Guide,status:GuideStatus)=>{
-  setStore(current=>({...current,guides:current.guides.map(item=>item.id===guide.id?{...item,status}:item)}));
-  announce(status==='published'?'Guide published and visible to students.':status==='draft'?'Guide moved to draft and hidden from students.':'Guide archived and hidden from students.');
+ const setStatus=async(guide:Guide,status:GuideStatus)=>{
+  try{
+   const saved=await updateGuideStatus(guide.id,status);
+   setStore(current=>({...current,guides:current.guides.map(item=>item.id===saved.id?saved:item)}));
+   announce(status==='published'?'Guide published and visible to students.':status==='draft'?'Guide moved to draft and hidden from students.':'Guide archived and hidden from students.');
+  }catch{announce('Guide status could not be updated. Check database setup and administrator access.');}
  };
  return <main className="content"><Heading eyebrow="Admin · Learning" title="Guides" sub="Create and manage practical reading for students. Published guides appear on the public Guides page and landing-page previews." action={<button className="button primary" onClick={()=>setCreate(true)} data-testid="button-create-guide"><Plus size={15}/>New guide</button>}/>
   <div className="admin-content"><div><label style={{display:'flex',gap:8,alignItems:'center'}}><Search size={16}/><input className="field" value={query} onChange={event=>setQuery(event.target.value)} placeholder="Search guides" aria-label="Search admin guides" data-testid="input-admin-guide-search"/></label>
