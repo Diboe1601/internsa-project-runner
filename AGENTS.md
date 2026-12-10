@@ -11,3 +11,4 @@
 
 - Student profile reads and writes use the existing external database client, with user-keyed React Query caching, change subscriptions and polling fallback; this keeps completion based on saved account data without depending on realtime publication settings.
 - Profile completion is calculated in a shared pure function from persisted profile fields so unsaved edits cannot change the saved completion indicator.
+- Shared notifications and opportunity/guide publishing use the existing database, separate role rows, and recipient-scoped access; realtime subscriptions have polling fallbacks because they must work across accounts without trusting browser storage.

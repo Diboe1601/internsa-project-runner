@@ -7,3 +7,6 @@
 - [x] Redesign mobile student and admin navigation as a single-row floating iOS-style dock.
 - [x] Add an accessible notifications button before Profile on both mobile dashboards.
 - [x] Show the notifications button in the top-right dashboard header on desktop and tablet.
+- [x] Prepare shared notifications, role-checked admin access, and database-backed opportunity/guide publishing.
+- [ ] Run `supabase/notifications-setup.sql` in the existing database and assign the administrator role — requires the owner to apply the setup and identify the admin account.
+- [ ] Verify cross-account notifications for a student and administrator — requires configured database roles and live accounts.
