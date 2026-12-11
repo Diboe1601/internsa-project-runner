@@ -46,16 +46,21 @@ function AppShell() {
   const [location,setLocation] = useLocation();
   const [toast,setToast] = useState('');
   const [user, setUser] = useState<any>(null);
-  const [isAdmin,setIsAdmin] = useState(false);
-  const [roleChecked,setRoleChecked] = useState(false);
+  const [adminRole,setAdminRole] = useState(false);
+  const [roleCheckedFor,setRoleCheckedFor] = useState<string|null>(null);
+  const [authChecked,setAuthChecked] = useState(false);
 
   useEffect(() => {
     let active = true;
     void supabase.auth.getSession().then(({ data: { session } }) => {
-      if (active) setUser(session?.user ?? null);
+      if (active) {
+        setUser(session?.user ?? null);
+        setAuthChecked(true);
+      }
     });
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
       setUser(session?.user ?? null);
+      setAuthChecked(true);
     });
 
     return () => {
@@ -67,21 +72,21 @@ function AppShell() {
   useEffect(() => {
     let active = true;
     if (!user?.id) {
-      setIsAdmin(false);
-      setRoleChecked(true);
+      setAdminRole(false);
+      setRoleCheckedFor(null);
       return () => { active = false; };
     }
 
-    setRoleChecked(false);
+    setRoleCheckedFor(null);
     void hasAdminRole(user.id).then((admin) => {
       if (active) {
-        setIsAdmin(admin);
-        setRoleChecked(true);
+        setAdminRole(admin);
+        setRoleCheckedFor(user.id);
       }
     }).catch(() => {
       if (active) {
-        setIsAdmin(false);
-        setRoleChecked(true);
+        setAdminRole(false);
+        setRoleCheckedFor(user.id);
       }
     });
 
@@ -133,6 +138,8 @@ function AppShell() {
     setStore(current=>({...current,savedIds:saved?current.savedIds.filter(value=>value!==id):[...current.savedIds,id]}));
     track('save',{opportunityId:id});announce(saved?'Removed from saved':'Saved for later');
   };
+  const roleChecked=authChecked&&(!user?.id||roleCheckedFor===user.id);
+  const isAdmin=Boolean(user?.id&&roleCheckedFor===user.id&&adminRole);
   const ctx={store,setStore,announce,track,toggleSave,authed:!!user,userId:user?.id};
   const isAuthRoute=location==='/login'||location==='/signup'||location==='/admin/login';
   const isAdminRoute=location.startsWith('/admin')&&location!=='/admin/login';
