@@ -28,7 +28,7 @@ AS $$
   SELECT EXISTS (
     SELECT 1
     FROM public.user_roles
-    WHERE user_id = _user_id AND role = _role
+    WHERE user_id = _user_id AND role::text = _role
   );
 $$;
 
@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS public.notifications (
   recipient_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
   event_type text NOT NULL CHECK (event_type IN (
     'student_profile_created', 'student_profile_updated',
+    'admin_profile_updated',
     'opportunity_published', 'opportunity_updated',
     'guide_published', 'guide_updated'
   )),
@@ -68,6 +69,28 @@ CREATE POLICY internsa_notifications_mark_own_read
   ON public.notifications FOR UPDATE TO authenticated
   USING (recipient_id = auth.uid())
   WITH CHECK (recipient_id = auth.uid());
+
+CREATE TABLE IF NOT EXISTS public.admin_profiles (
+  id uuid PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+  name text NOT NULL DEFAULT '',
+  email text NOT NULL DEFAULT '',
+  phone text NOT NULL DEFAULT '',
+  job_title text NOT NULL DEFAULT 'Content administrator',
+  department text NOT NULL DEFAULT 'Opportunities & partnerships',
+  organisation text NOT NULL DEFAULT 'InternSA',
+  notify_reports boolean NOT NULL DEFAULT true,
+  notify_closing boolean NOT NULL DEFAULT true,
+  weekly_summary boolean NOT NULL DEFAULT false,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+GRANT SELECT, INSERT, UPDATE ON TABLE public.admin_profiles TO authenticated;
+GRANT ALL ON TABLE public.admin_profiles TO service_role;
+ALTER TABLE public.admin_profiles ENABLE ROW LEVEL SECURITY;
+CREATE POLICY internsa_admins_manage_own_profile
+  ON public.admin_profiles FOR ALL TO authenticated
+  USING (id = auth.uid() AND public.has_role(auth.uid(), 'admin'))
+  WITH CHECK (id = auth.uid() AND public.has_role(auth.uid(), 'admin'));
 
 GRANT SELECT ON TABLE public.opportunities, public.guides TO anon, authenticated;
 REVOKE INSERT, UPDATE, DELETE ON TABLE public.opportunities, public.guides FROM anon;
@@ -151,7 +174,9 @@ BEGIN
   IF TG_OP = 'UPDATE' THEN
     previous_data := to_jsonb(OLD);
     was_published := previous_data ->> 'status' = 'published';
-    IF content_data = previous_data THEN
+    IF content_data = previous_data
+      OR (previous_data ->> 'status' IS DISTINCT FROM 'published'
+        AND content_data ->> 'status' IS DISTINCT FROM 'published') THEN
       RETURN NEW;
     END IF;
   END IF;
@@ -198,6 +223,32 @@ CREATE TRIGGER internsa_notify_profile_change
   AFTER INSERT OR UPDATE ON public.profiles
   FOR EACH ROW EXECUTE FUNCTION public.notify_profile_change();
 
+CREATE OR REPLACE FUNCTION public.notify_admin_profile_change()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+  IF TG_OP = 'UPDATE' AND to_jsonb(NEW) = to_jsonb(OLD) THEN
+    RETURN NEW;
+  END IF;
+
+  INSERT INTO public.notifications (recipient_id, event_type, title, body, href, related_id)
+  SELECT profiles.id, 'admin_profile_updated', 'Administrator profile updated',
+    'InternSA administrator contact information has been updated.', '/profile', NEW.id::text
+  FROM public.profiles
+  WHERE NOT public.has_role(profiles.id, 'admin');
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS internsa_notify_admin_profile_change ON public.admin_profiles;
+CREATE TRIGGER internsa_notify_admin_profile_change
+  AFTER INSERT OR UPDATE ON public.admin_profiles
+  FOR EACH ROW EXECUTE FUNCTION public.notify_admin_profile_change();
+
 DROP TRIGGER IF EXISTS internsa_notify_opportunity_publication ON public.opportunities;
 CREATE TRIGGER internsa_notify_opportunity_publication
   AFTER INSERT OR UPDATE ON public.opportunities
@@ -209,6 +260,7 @@ CREATE TRIGGER internsa_notify_guide_publication
   FOR EACH ROW EXECUTE FUNCTION public.notify_published_content('guide');
 
 REVOKE ALL ON FUNCTION public.notify_profile_change() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.notify_admin_profile_change() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.notify_published_content() FROM PUBLIC, anon, authenticated;
 
 DO $$

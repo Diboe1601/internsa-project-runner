@@ -255,6 +255,29 @@ export async function markNotificationRead(userId: string, notificationId: strin
   if (error) throw error;
 }
 
+export async function fetchAdminProfile(userId: string): Promise<AdminProfile | null> {
+  const { data, error } = await supabase
+    .from('admin_profiles')
+    .select('*')
+    .eq('id', userId)
+    .maybeSingle();
+
+  if (error) throw error;
+  return data ? (camelize(data as Record<string, unknown>) as unknown as AdminProfile) : null;
+}
+
+export async function updateAdminProfile(userId: string, profile: AdminProfile): Promise<AdminProfile> {
+  const payload = snakeify({ ...profile, id: userId } as unknown as Record<string, unknown>);
+  const { data, error } = await supabase
+    .from('admin_profiles')
+    .upsert(payload)
+    .select('*')
+    .single();
+
+  if (error) throw error;
+  return camelize(data as Record<string, unknown>) as unknown as AdminProfile;
+}
+
 export async function saveOpportunityRecord(item: Opportunity): Promise<Opportunity> {
   const payload = snakeify(item as unknown as Record<string, unknown>);
   if (!item.id) delete payload['id'];

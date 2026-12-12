@@ -10,6 +10,7 @@ import {
   type Activity, type AdminProfile, defaultAdminProfile, type Guide, type GuideStatus, type Opportunity, type Profile, type Report, type Store, emptyGuide, emptyOpportunity,
   readStore, writeStore, makeId, provinces, types, daysUntil, isLive, fetchOpportunities, fetchGuides, initialStore, updateProfile,
   hasAdminRole, saveOpportunityRecord, updateOpportunityStatus, saveGuideRecord, updateGuideStatus,
+  fetchAdminProfile, updateAdminProfile,
 } from '@/internsa/lib/repository';
 import { profileCompletion } from '@/internsa/lib/profile-completion';
 import { useStudentProfile } from '@/internsa/lib/use-student-profile';
@@ -188,7 +189,7 @@ function AppShell() {
             <Route path="/admin/guides">{()=><AdminGuides {...ctx}/>}</Route>
             <Route path="/admin/reports">{()=><AdminReports {...ctx}/>}</Route>
             <Route path="/admin/analytics">{()=><AdminAnalytics {...ctx}/>}</Route>
-            <Route path="/admin/profile">{()=><AdminProfilePage {...ctx}/>}</Route>
+            <Route path="/admin/profile">{()=><AdminProfilePage key={user?.id ?? 'admin'} {...ctx}/>}</Route>
             <Route><NotFound/></Route>
           </Switch>
         </div>
@@ -487,10 +488,23 @@ function ProfilePage({setStore,announce,userId}:Context) {
   <Button className="button primary mt-[18px]" type="submit" data-testid="button-save-profile"><Check size={15}/>{saving?'Saving…':'Save profile'}</Button>
   </fieldset>{saveError&&<p role="alert">{saveError}</p>}</form></main>
 }
-function AdminProfilePage({store,setStore,announce}:Context) {
+function AdminProfilePage({store,announce,userId}:Context) {
  const [p,setP]=useState<AdminProfile>(store.adminProfile??defaultAdminProfile);
+ const [loading,setLoading]=useState(true);
+ const [saving,setSaving]=useState(false);
+ const [error,setError]=useState('');
+ useEffect(()=>{
+  let active=true;
+  if(!userId){setLoading(false);setError('Log in with an administrator account to edit these settings.');return()=>{active=false;};}
+  void fetchAdminProfile(userId).then(profile=>{
+   if(active&&profile)setP(profile);
+  }).catch(()=>{
+   if(active)setError('Administrator settings could not be loaded. Run the shared notifications database setup, then try again.');
+  }).finally(()=>{if(active)setLoading(false);});
+  return()=>{active=false;};
+ },[userId]);
  const set=(k:keyof AdminProfile)=>(e:{target:{value:string}})=>setP(v=>({...v,[k]:e.target.value}));
- const save=(e:FormEvent)=>{e.preventDefault();setStore(s=>({...s,adminProfile:p}));announce('Admin profile saved on this device.');};
+ const save=async(e:FormEvent)=>{e.preventDefault();if(!userId)return;setSaving(true);setError('');try{const saved=await updateAdminProfile(userId,p);setP(saved);announce('Admin profile saved. Students will be notified about profile updates.');}catch{setError('Administrator settings could not be saved. Check database setup and administrator access.');}finally{setSaving(false);}};
  const openReports=store.reports.filter(r=>r.status==='open').length, published=store.opportunities.filter(o=>o.status==='published').length;
  const toggles:[keyof AdminProfile,string][]=[['notifyReports','Email me when a listing is reported'],['notifyClosing','Remind me about listings closing within 3 days'],['weeklySummary','Send a weekly activity summary']];
  return <main className="content"><Heading eyebrow="Administrator" title="Admin profile & settings" sub="Your contact details, role and notification preferences. Saved only in this browser."/>
@@ -499,6 +513,8 @@ function AdminProfilePage({store,setStore,announce}:Context) {
   <article className="sd-stat"><p>Open reports</p><strong>{openReports}</strong></article>
   <article className="sd-stat"><p>Published guides</p><strong>{store.guides.filter(g=>g.status==='published').length}</strong></article>
  </div>
+ {loading&&<p role="status">Loading administrator settings…</p>}
+ {error&&<p role="alert" data-testid="admin-profile-error">{error}</p>}
  <form className="panel" onSubmit={save} style={{maxWidth:760}}>
   <h3 className="profile-section">Contact details</h3><div className="form-grid">
    <div className="form-field"><label htmlFor="admin-name">Full name</label><input className="field" id="admin-name" value={p.name} onChange={set('name')} placeholder="Your name" data-testid="input-admin-name"/></div>
@@ -512,7 +528,7 @@ function AdminProfilePage({store,setStore,announce}:Context) {
   </div>
   <h3 className="profile-section">Notifications</h3>
   <div style={{display:'grid',gap:10}}>{toggles.map(([k,label])=><label key={k} style={{display:'flex',gap:10,alignItems:'center',fontSize:14}}><input type="checkbox" checked={p[k] as boolean} onChange={e=>setP(v=>({...v,[k]:e.target.checked}))} data-testid={`toggle-${k}`}/>{label}</label>)}</div>
-  <button className="button primary" type="submit" style={{marginTop:18}} data-testid="button-save-admin-profile"><Check size={15}/>Save settings</button></form></main>
+  <button className="button primary" type="submit" style={{marginTop:18}} disabled={saving||loading||!userId} data-testid="button-save-admin-profile"><Check size={15}/>{saving?'Saving…':'Save settings'}</button></form></main>
 }
 function Applications({store}:Context) {
  const items=store.applyIntents.map(a=>({a,o:store.opportunities.find(o=>o.id===a.opportunityId)})).filter(x=>x.o) as {a:{id:string;createdAt:string};o:Opportunity}[];
