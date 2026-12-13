@@ -50,6 +50,8 @@ function AppShell() {
   const [adminRole,setAdminRole] = useState(false);
   const [roleCheckedFor,setRoleCheckedFor] = useState<string|null>(null);
   const [authChecked,setAuthChecked] = useState(false);
+  const roleChecked=authChecked&&(!user?.id||roleCheckedFor===user.id);
+  const isAdmin=Boolean(user?.id&&roleCheckedFor===user.id&&adminRole);
 
   useEffect(() => {
     let active = true;
@@ -93,6 +95,17 @@ function AppShell() {
 
     return () => { active = false; };
   }, [user?.id]);
+
+  useEffect(() => {
+    let active = true;
+    if (!isAdmin || !user?.id) return () => { active = false; };
+    void fetchAdminProfile(user.id).then((profile) => {
+      if (active && profile) setStore(current => ({ ...current, adminProfile: profile }));
+    }).catch(() => {
+      if (active) setStore(current => ({ ...current, adminProfile: defaultAdminProfile }));
+    });
+    return () => { active = false; };
+  }, [isAdmin, user?.id]);
 
   useEffect(() => {
     async function loadData() {
@@ -139,8 +152,6 @@ function AppShell() {
     setStore(current=>({...current,savedIds:saved?current.savedIds.filter(value=>value!==id):[...current.savedIds,id]}));
     track('save',{opportunityId:id});announce(saved?'Removed from saved':'Saved for later');
   };
-  const roleChecked=authChecked&&(!user?.id||roleCheckedFor===user.id);
-  const isAdmin=Boolean(user?.id&&roleCheckedFor===user.id&&adminRole);
   const ctx={store,setStore,announce,track,toggleSave,authed:!!user,userId:user?.id};
   const isAuthRoute=location==='/login'||location==='/signup'||location==='/admin/login';
   const isAdminRoute=location.startsWith('/admin')&&location!=='/admin/login';
@@ -488,7 +499,7 @@ function ProfilePage({setStore,announce,userId}:Context) {
   <Button className="button primary mt-[18px]" type="submit" data-testid="button-save-profile"><Check size={15}/>{saving?'Saving…':'Save profile'}</Button>
   </fieldset>{saveError&&<p role="alert">{saveError}</p>}</form></main>
 }
-function AdminProfilePage({store,announce,userId}:Context) {
+function AdminProfilePage({store,setStore,announce,userId}:Context) {
  const [p,setP]=useState<AdminProfile>(store.adminProfile??defaultAdminProfile);
  const [loading,setLoading]=useState(true);
  const [saving,setSaving]=useState(false);
@@ -504,10 +515,10 @@ function AdminProfilePage({store,announce,userId}:Context) {
   return()=>{active=false;};
  },[userId]);
  const set=(k:keyof AdminProfile)=>(e:{target:{value:string}})=>setP(v=>({...v,[k]:e.target.value}));
- const save=async(e:FormEvent)=>{e.preventDefault();if(!userId)return;setSaving(true);setError('');try{const saved=await updateAdminProfile(userId,p);setP(saved);announce('Admin profile saved. Students will be notified about profile updates.');}catch{setError('Administrator settings could not be saved. Check database setup and administrator access.');}finally{setSaving(false);}};
+ const save=async(e:FormEvent)=>{e.preventDefault();if(!userId)return;setSaving(true);setError('');try{const saved=await updateAdminProfile(userId,p);setP(saved);setStore(current=>({...current,adminProfile:saved}));announce('Admin profile saved. Students will be notified about profile updates.');}catch{setError('Administrator settings could not be saved. Check database setup and administrator access.');}finally{setSaving(false);}};
  const openReports=store.reports.filter(r=>r.status==='open').length, published=store.opportunities.filter(o=>o.status==='published').length;
  const toggles:[keyof AdminProfile,string][]=[['notifyReports','Email me when a listing is reported'],['notifyClosing','Remind me about listings closing within 3 days'],['weeklySummary','Send a weekly activity summary']];
- return <main className="content"><Heading eyebrow="Administrator" title="Admin profile & settings" sub="Your contact details, role and notification preferences. Saved only in this browser."/>
+ return <main className="content"><Heading eyebrow="Administrator" title="Admin profile & settings" sub="Your contact details, role and notification preferences. Saved to your account."/>
  <div className="sd-stats" style={{maxWidth:760,gridTemplateColumns:'repeat(3,minmax(0,1fr))'}}>
   <article className="sd-stat"><p>Published listings</p><strong>{published}</strong></article>
   <article className="sd-stat"><p>Open reports</p><strong>{openReports}</strong></article>
@@ -594,7 +605,7 @@ function AdminOverview(ctx:Context) {
 function AdminOpportunities({store,setStore,announce}:Context) {
  const [query,setQuery]=useState(''),[editing,setEditing]=useState<Opportunity|null>(null),[create,setCreate]=useState(false);
  const rows=store.opportunities.filter(o=>`${o.title} ${o.organisation} ${o.type} ${o.province}`.toLowerCase().includes(query.toLowerCase()));
- const save=async(item:Opportunity)=>{const exists=store.opportunities.some(o=>o.id===item.id);const complete={...item,createdAt:item.createdAt||new Date().toISOString()};try{const saved=await saveOpportunityRecord(complete);setStore(s=>({...s,opportunities:exists?s.opportunities.map(o=>o.id===saved.id?saved:o):[saved,...s.opportunities]}));setCreate(false);setEditing(null);announce(exists?'Listing updated.':'Listing published to the shared listings.');}catch{announce('Listing could not be saved. Check database setup and administrator access.');}};
+ const save=async(item:Opportunity)=>{const exists=store.opportunities.some(o=>o.id===item.id);const complete={...item,id:item.id||crypto.randomUUID(),createdAt:item.createdAt||new Date().toISOString()};try{const saved=await saveOpportunityRecord(complete);setStore(s=>({...s,opportunities:exists?s.opportunities.map(o=>o.id===saved.id?saved:o):[saved,...s.opportunities]}));setCreate(false);setEditing(null);announce(exists?'Listing updated.':'Listing published to the shared listings.');}catch{announce('Listing could not be saved. Check database setup and administrator access.');}};
  const setStatus=async(item:Opportunity,status:Opportunity['status'])=>{try{const saved=await updateOpportunityStatus(item.id,status);setStore(s=>({...s,opportunities:s.opportunities.map(o=>o.id===saved.id?saved:o)}));announce(`Listing ${status}.`);}catch{announce('Listing status could not be updated. Check database setup and administrator access.');}};
  return <main className="content"><Heading eyebrow="Admin · Listings" title="Opportunity listings" sub="Create and manage verified records. Changes immediately affect student discovery and analytics." action={<button className="button primary" onClick={()=>setCreate(true)} data-testid="button-create-opportunity"><Plus size={15}/>New listing</button>}/>
   <div className="admin-content"><div><label style={{display:'flex',gap:8,alignItems:'center'}}><Search size={16}/><input className="field" value={query} onChange={e=>setQuery(e.target.value)} placeholder="Search listings" aria-label="Search admin listings" data-testid="input-admin-search"/></label>
@@ -607,7 +618,7 @@ function AdminGuides({store,setStore,announce}:Context) {
  const rows=store.guides.filter(guide=>`${guide.title} ${guide.category} ${guide.copy}`.toLowerCase().includes(query.toLowerCase()));
  const save=async(guide:Guide)=>{
   const exists=store.guides.some(item=>item.id===guide.id);
-  const complete={...guide,createdAt:guide.createdAt||new Date().toISOString()};
+  const complete={...guide,id:guide.id||crypto.randomUUID(),createdAt:guide.createdAt||new Date().toISOString()};
   try{
    const saved=await saveGuideRecord(complete);
    setStore(current=>({...current,guides:current.guides.some(item=>item.id===saved.id)?current.guides.map(item=>item.id===saved.id?saved:item):[saved,...current.guides]}));

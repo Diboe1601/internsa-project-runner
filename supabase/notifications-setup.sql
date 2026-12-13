@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS public.user_roles (
 
 GRANT SELECT ON TABLE public.user_roles TO authenticated;
 GRANT ALL ON TABLE public.user_roles TO service_role;
+GRANT USAGE ON SCHEMA public TO anon, authenticated;
 ALTER TABLE public.user_roles ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS internsa_user_roles_read_own ON public.user_roles;
@@ -87,6 +88,7 @@ CREATE TABLE IF NOT EXISTS public.admin_profiles (
 GRANT SELECT, INSERT, UPDATE ON TABLE public.admin_profiles TO authenticated;
 GRANT ALL ON TABLE public.admin_profiles TO service_role;
 ALTER TABLE public.admin_profiles ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS internsa_admins_manage_own_profile ON public.admin_profiles;
 CREATE POLICY internsa_admins_manage_own_profile
   ON public.admin_profiles FOR ALL TO authenticated
   USING (id = auth.uid() AND public.has_role(auth.uid(), 'admin'))
@@ -97,6 +99,23 @@ REVOKE INSERT, UPDATE, DELETE ON TABLE public.opportunities, public.guides FROM 
 GRANT INSERT, UPDATE, DELETE ON TABLE public.opportunities, public.guides TO authenticated;
 ALTER TABLE public.opportunities ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.guides ENABLE ROW LEVEL SECURITY;
+
+-- Remove older, broader listing policies before installing the public-read and
+-- administrator-only write policies below.
+DO $$
+DECLARE existing_policy record;
+BEGIN
+  FOR existing_policy IN
+    SELECT schemaname, tablename, policyname
+    FROM pg_policies
+    WHERE schemaname = 'public'
+      AND tablename IN ('opportunities', 'guides')
+  LOOP
+    EXECUTE format('DROP POLICY %I ON %I.%I',
+      existing_policy.policyname, existing_policy.schemaname, existing_policy.tablename);
+  END LOOP;
+END;
+$$;
 
 DROP POLICY IF EXISTS internsa_public_read_published_opportunities ON public.opportunities;
 CREATE POLICY internsa_public_read_published_opportunities
@@ -236,7 +255,7 @@ BEGIN
 
   INSERT INTO public.notifications (recipient_id, event_type, title, body, href, related_id)
   SELECT profiles.id, 'admin_profile_updated', 'Administrator profile updated',
-    'InternSA administrator contact information has been updated.', '/profile', NEW.id::text
+    'InternSA administrator settings have been updated.', '/dashboard', NEW.id::text
   FROM public.profiles
   WHERE NOT public.has_role(profiles.id, 'admin');
 
@@ -277,8 +296,8 @@ BEGIN
 END;
 $$;
 
--- After creating or identifying the administrator account in Authentication,
--- replace the email below and run this query to grant the separate admin role:
+-- Create or identify this account in Authentication, then run this query to grant
+-- the separate admin role. Administrator accounts are not created by signup.
 -- INSERT INTO public.user_roles (user_id, role)
--- SELECT id, 'admin' FROM auth.users WHERE lower(email) = lower('admin@example.com')
+-- SELECT id, 'admin' FROM auth.users WHERE lower(email) = lower('sellompho160011@gmail.com')
 -- ON CONFLICT (user_id, role) DO NOTHING;
