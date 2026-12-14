@@ -605,7 +605,7 @@ function AdminOverview(ctx:Context) {
 function AdminOpportunities({store,setStore,announce}:Context) {
  const [query,setQuery]=useState(''),[editing,setEditing]=useState<Opportunity|null>(null),[create,setCreate]=useState(false);
  const rows=store.opportunities.filter(o=>`${o.title} ${o.organisation} ${o.type} ${o.province}`.toLowerCase().includes(query.toLowerCase()));
- const save=async(item:Opportunity)=>{const exists=store.opportunities.some(o=>o.id===item.id);const complete={...item,id:item.id||crypto.randomUUID(),createdAt:item.createdAt||new Date().toISOString()};try{const saved=await saveOpportunityRecord(complete);setStore(s=>({...s,opportunities:exists?s.opportunities.map(o=>o.id===saved.id?saved:o):[saved,...s.opportunities]}));setCreate(false);setEditing(null);announce(exists?'Listing updated.':'Listing published to the shared listings.');}catch{announce('Listing could not be saved. Check database setup and administrator access.');}};
+ const save=async(item:Opportunity)=>{const exists=store.opportunities.some(o=>o.id===item.id);const complete={...item,id:item.id||crypto.randomUUID(),createdAt:item.createdAt||new Date().toISOString()};try{const saved=await saveOpportunityRecord(complete);setStore(s=>({...s,opportunities:exists?s.opportunities.map(o=>o.id===saved.id?saved:o):[saved,...s.opportunities]}));setCreate(false);setEditing(null);announce(saved.status==='published'?'Listing published to the shared listings.':`Listing saved as ${saved.status}.`);}catch{announce('Listing could not be saved. Check database setup and administrator access.');}};
  const setStatus=async(item:Opportunity,status:Opportunity['status'])=>{try{const saved=await updateOpportunityStatus(item.id,status);setStore(s=>({...s,opportunities:s.opportunities.map(o=>o.id===saved.id?saved:o)}));announce(`Listing ${status}.`);}catch{announce('Listing status could not be updated. Check database setup and administrator access.');}};
  return <main className="content"><Heading eyebrow="Admin · Listings" title="Opportunity listings" sub="Create and manage verified records. Changes immediately affect student discovery and analytics." action={<button className="button primary" onClick={()=>setCreate(true)} data-testid="button-create-opportunity"><Plus size={15}/>New listing</button>}/>
   <div className="admin-content"><div><label style={{display:'flex',gap:8,alignItems:'center'}}><Search size={16}/><input className="field" value={query} onChange={e=>setQuery(e.target.value)} placeholder="Search listings" aria-label="Search admin listings" data-testid="input-admin-search"/></label>
@@ -622,7 +622,7 @@ function AdminGuides({store,setStore,announce}:Context) {
   try{
    const saved=await saveGuideRecord(complete);
    setStore(current=>({...current,guides:current.guides.some(item=>item.id===saved.id)?current.guides.map(item=>item.id===saved.id?saved:item):[saved,...current.guides]}));
-   setCreate(false);setEditing(null);announce(exists?'Guide updated.':'Guide published to the shared guides.');
+   setCreate(false);setEditing(null);announce(saved.status==='published'?'Guide published to the shared guides.':`Guide saved as ${saved.status}.`);
   }catch{announce('Guide could not be saved. Check database setup and administrator access.');}
  };
  const setStatus=async(guide:Guide,status:GuideStatus)=>{
